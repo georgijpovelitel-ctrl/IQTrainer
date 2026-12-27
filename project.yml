@@ -1,0 +1,39 @@
+name: IQTrainer
+options:
+  deploymentTarget:
+    iOS: "16.0"
+  developmentLanguage: ru
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
+    GCC_TREAT_WARNINGS_AS_ERRORS: YES
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  IQTrainer:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: IQTrainer
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.offline.iqtrainer
+        PRODUCT_NAME: IQTrainer
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SKIP_INSTALL: NO
+schemes:
+  IQTrainer:
+    build:
+      targets:
+        IQTrainer: all
+    run:
+      config: Debug
+    archive:
+      config: Release
