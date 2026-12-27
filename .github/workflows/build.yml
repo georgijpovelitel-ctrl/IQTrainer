@@ -1,0 +1,45 @@
+name: Build IQ Trainer
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build iOS archive
+        run: |
+          xcodebuild \
+            -project IQTrainer.xcodeproj \
+            -scheme IQTrainer \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/IQTrainer.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            archive
+
+      - name: Create unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/IQTrainer.xcarchive/Products/Applications/IQTrainer.app Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload IQTrainer-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: IQTrainer-unsigned
+          path: IQTrainer-unsigned.ipa
+          retention-days: 7
