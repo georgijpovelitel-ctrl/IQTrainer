@@ -1,6 +1,6 @@
 name: Build IQ Trainer
 
-on:
+"on":
   workflow_dispatch:
   push:
     branches:
@@ -8,16 +8,22 @@ on:
 
 jobs:
   build:
-   runs-on: macos-15-intel
+    runs-on: macos-15-intel
+
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install XcodeGen
         run: brew install xcodegen
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: xcodegen generate --spec project.yml
+
+      - name: Check generated project
+        run: |
+          ls -la
+          xcodebuild -list -project IQTrainer.xcodeproj
 
       - name: Build iOS archive
         run: |
@@ -36,7 +42,7 @@ jobs:
           cp -R build/IQTrainer.xcarchive/Products/Applications/IQTrainer.app Payload/
           ditto -c -k --sequesterRsrc --keepParent Payload IQTrainer-unsigned.ipa
 
-      - name: Upload IPA
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: IQTrainer-unsigned
