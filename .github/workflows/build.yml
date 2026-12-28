@@ -1,50 +1,183 @@
 name: Build IQ Trainer
 
-"on":
+on:
   workflow_dispatch:
+    inputs:
+      machine:
+        description: "Версия macOS для первой попытки"
+        type: choice
+        required: true
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
   push:
-    branches:
-      - main
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: iqtrainer-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: macos-15-intel
-
+  ios:
+    name: Test and archive for iOS
+    runs-on: ${{ inputs.machine || 'macos-15' }}
+    outputs:
+      started: ${{ steps.ready.outputs.started }}
+    timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Confirm runner started
+        id: ready
+        run: echo "started=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate Xcode project
-        run: xcodegen generate --spec project.yml
-
-      - name: Check generated project
+        shell: bash
         run: |
-          ls -la
-          xcodebuild -list -project IQTrainer.xcodeproj
+          set -euo pipefail
+          xcodebuild -version
+          xcrun swiftc --version
+          if ! command -v xcodegen >/dev/null; then
+            brew install xcodegen
+          fi
+          command -v xcodegen
 
-      - name: Build iOS archive
+      - name: Test offline game logic and JSON history
+        shell: bash
         run: |
-          xcodebuild \
+          set -euo pipefail
+          export MACOSX_DEPLOYMENT_TARGET=14.0
+          xcrun swiftc -swift-version 5 -warnings-as-errors \
+            IQTrainer/Models/*.swift IQTrainer/Generators/*.swift \
+            IQTrainer/Storage/*.swift IQTrainer/ViewModels/*.swift \
+            Tests/main.swift -o "$RUNNER_TEMP/iqtests"
+          "$RUNNER_TEMP/iqtests"
+
+      - name: Generate project and archive for physical devices
+        shell: bash
+        run: |
+          set -euo pipefail
+          plutil -lint Info.plist
+          xcodegen generate --spec project.yml
+          xcodebuild archive \
             -project IQTrainer.xcodeproj \
             -scheme IQTrainer \
             -configuration Release \
-            -sdk iphoneos \
-            -archivePath build/IQTrainer.xcarchive \
-            CODE_SIGNING_ALLOWED=NO \
-            archive
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/IQTrainer.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
 
-      - name: Create unsigned IPA
+      - name: Package unsigned IPA and verify payload
+        shell: bash
         run: |
-          mkdir -p Payload
-          cp -R build/IQTrainer.xcarchive/Products/Applications/IQTrainer.app Payload/
-          ditto -c -k --sequesterRsrc --keepParent Payload IQTrainer-unsigned.ipa
+          set -euo pipefail
+          app="$RUNNER_TEMP/IQTrainer.xcarchive/Products/Applications/IQTrainer.app"
+          stage="$RUNNER_TEMP/Unsigned"
+          ipa="$GITHUB_WORKSPACE/IQTrainer-unsigned.ipa"
+          test -x "$app/IQTrainer"
+          plutil -lint "$app/Info.plist"
+          xcrun lipo "$app/IQTrainer" -verify_arch arm64
+          mkdir -p "$stage/Payload"
+          ditto "$app" "$stage/Payload/IQTrainer.app"
+          cd "$stage"
+          /usr/bin/zip -qr -y "$ipa" Payload
+          /usr/bin/unzip -tq "$ipa"
+          /usr/bin/unzip -Z1 "$ipa" > "$RUNNER_TEMP/contents.txt"
+          grep -Fx 'Payload/IQTrainer.app/Info.plist' "$RUNNER_TEMP/contents.txt"
+          grep -Fx 'Payload/IQTrainer.app/IQTrainer' "$RUNNER_TEMP/contents.txt"
 
-      - name: Upload IPA artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
         with:
           name: IQTrainer-unsigned
           path: IQTrainer-unsigned.ipa
-          retention-days: 7
+          if-no-files-found: error
+          retention-days: 14
+
+  fallback:
+    name: Retry on alternate macOS runner
+    needs: ios
+    if: ${{ !cancelled() && needs.ios.result == 'failure' && needs.ios.outputs.started != 'yes' }}
+    runs-on: ${{ inputs.machine == 'macos-26' && 'macos-15' || 'macos-26' }}
+    timeout-minutes: 30
+    steps:
+      - name: Confirm runner started
+        id: ready
+        run: echo "started=yes" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install XcodeGen
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun swiftc --version
+          if ! command -v xcodegen >/dev/null; then
+            brew install xcodegen
+          fi
+          command -v xcodegen
+
+      - name: Test offline game logic and JSON history
+        shell: bash
+        run: |
+          set -euo pipefail
+          export MACOSX_DEPLOYMENT_TARGET=14.0
+          xcrun swiftc -swift-version 5 -warnings-as-errors \
+            IQTrainer/Models/*.swift IQTrainer/Generators/*.swift \
+            IQTrainer/Storage/*.swift IQTrainer/ViewModels/*.swift \
+            Tests/main.swift -o "$RUNNER_TEMP/iqtests"
+          "$RUNNER_TEMP/iqtests"
+
+      - name: Generate project and archive for physical devices
+        shell: bash
+        run: |
+          set -euo pipefail
+          plutil -lint Info.plist
+          xcodegen generate --spec project.yml
+          xcodebuild archive \
+            -project IQTrainer.xcodeproj \
+            -scheme IQTrainer \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/IQTrainer.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" SWIFT_TREAT_WARNINGS_AS_ERRORS=YES
+
+      - name: Package unsigned IPA and verify payload
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/IQTrainer.xcarchive/Products/Applications/IQTrainer.app"
+          stage="$RUNNER_TEMP/Unsigned"
+          ipa="$GITHUB_WORKSPACE/IQTrainer-unsigned.ipa"
+          test -x "$app/IQTrainer"
+          plutil -lint "$app/Info.plist"
+          xcrun lipo "$app/IQTrainer" -verify_arch arm64
+          mkdir -p "$stage/Payload"
+          ditto "$app" "$stage/Payload/IQTrainer.app"
+          cd "$stage"
+          /usr/bin/zip -qr -y "$ipa" Payload
+          /usr/bin/unzip -tq "$ipa"
+          /usr/bin/unzip -Z1 "$ipa" > "$RUNNER_TEMP/contents.txt"
+          grep -Fx 'Payload/IQTrainer.app/Info.plist' "$RUNNER_TEMP/contents.txt"
+          grep -Fx 'Payload/IQTrainer.app/IQTrainer' "$RUNNER_TEMP/contents.txt"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: IQTrainer-unsigned
+          path: IQTrainer-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
